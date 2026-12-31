@@ -1,82 +1,49 @@
-"""Retail Sales Analytics Dashboard - Streamlit entry point."""
 from pathlib import Path
-import streamlit as st
 import pandas as pd
-from filters import apply_filters, render_filters
-from charts import render_all_charts
+import streamlit as st
+import plotly.express as px
+from download_dataset import ensure_dataset
+from filters import apply_filters
+from charts import build_charts
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_PATH = BASE_DIR / "data" / "Sample - Superstore.csv"
+st.set_page_config(page_title="Retail Sales Analytics Dashboard", page_icon="🛍️", layout="wide")
+st.title("🛍️ Retail Sales Analytics Dashboard")
+st.caption("Explore sales, profitability, customer segments and product performance.")
 
-st.set_page_config(page_title="Retail Sales Dashboard", page_icon="🛍️", layout="wide")
-
-@st.cache_data(show_spinner="Loading and preparing retail data...")
-def load_data(path: str) -> pd.DataFrame:
-    df = pd.read_csv(path, encoding="latin1")
-    df.columns = [str(c).strip() for c in df.columns]
-    # Support common variants found in mirrors of Tableau's sample dataset.
-    rename = {"Country/Region": "Country", "Order Date": "Order Date", "Sub-Category": "Sub-Category"}
-    df = df.rename(columns=rename)
-    required = {"Order Date", "Sales", "Profit", "Quantity", "Category"}
-    missing = required - set(df.columns)
-    if missing:
-        raise ValueError(f"Dataset is missing required columns: {', '.join(sorted(missing))}")
-    df["Order Date"] = pd.to_datetime(df["Order Date"], errors="coerce")
-    if "Ship Date" in df.columns:
-        df["Ship Date"] = pd.to_datetime(df["Ship Date"], errors="coerce")
-    for col in ["Sales", "Profit", "Quantity", "Discount"]:
+@st.cache_data
+def load_data():
+    path = ensure_dataset()
+    df = pd.read_csv(path, encoding="latin-1")
+    for col in ["Order Date", "Ship Date"]:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.drop_duplicates().copy()
-    df = df.dropna(subset=["Order Date", "Sales", "Profit", "Category"])
-    df["Order Month"] = df["Order Date"].dt.to_period("M").dt.to_timestamp()
-    df["Order Year"] = df["Order Date"].dt.year
+            df[col] = pd.to_datetime(df[col], errors="coerce")
     return df
 
-st.markdown("<style>.block-container{padding-top:1.5rem}.kpi{background:#12263A;padding:16px 18px;border-radius:12px;color:white;border:1px solid #24445f}.kpi-label{font-size:13px;color:#b8c9d8}.kpi-value{font-size:25px;font-weight:700;margin-top:5px}</style>", unsafe_allow_html=True)
-st.title("🛍️ Retail Sales Analytics Dashboard")
-st.caption("Explore sales, profitability, customer segments and product performance across time and regions.")
-
-if not DATA_PATH.exists():
-    st.warning("Dataset file abhi data/ folder mein nahi mila. Pehle README.md ke 'Dataset setup' section se CSV download karke data/ folder mein rakhein.")
-    st.markdown("**Expected file:** `data/Sample - Superstore.csv`")
-    st.link_button("Open dataset download page", "https://github.com/DataScienceRoadMapDSRM/Tableau-Dashboards-info/blob/main/Sample%20-%20Superstore.csv")
-    st.stop()
-
 try:
-    raw = load_data(str(DATA_PATH))
-except Exception as exc:
-    st.error(f"Dataset load nahi ho saka: {exc}")
+    df = load_data()
+except Exception as e:
+    st.error("Dataset could not be downloaded or loaded.")
+    st.code(str(e))
+    st.info("Check the app logs and confirm that the Streamlit server has internet access.")
     st.stop()
 
 with st.sidebar:
-    st.header("🔎 Dashboard Filters")
-    filter_values = render_filters(raw)
-    if st.button("↺ Reset all filters", use_container_width=True):
-        for key in list(st.session_state.keys()):
-            if key.startswith("filter_"):
-                del st.session_state[key]
-        st.rerun()
+    st.header("Filters")
+    filtered = apply_filters(df)
 
-filtered = apply_filters(raw, filter_values)
+st.success(f"Dataset loaded: {len(df):,} rows")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Total Sales", f"${filtered['Sales'].sum():,.0f}")
+c2.metric("Total Profit", f"${filtered['Profit'].sum():,.0f}")
+c3.metric("Orders", f"{filtered['Order ID'].nunique():,}" if "Order ID" in filtered else f"{len(filtered):,}")
+c4.metric("Customers", f"{filtered['Customer ID'].nunique():,}" if "Customer ID" in filtered else "N/A")
+
 if filtered.empty:
-    st.info("In filters ke saath koi record nahi mila. Filters reset ya broaden karein.")
+    st.warning("No rows match the selected filters. Change filters in the sidebar.")
     st.stop()
 
-sales = filtered["Sales"].sum()
-profit = filtered["Profit"].sum()
-orders = filtered["Order ID"].nunique() if "Order ID" in filtered else len(filtered)
-quantity = filtered["Quantity"].sum()
-profit_margin = (profit / sales * 100) if sales else 0
-kpis = [("Total Sales", f"${sales:,.0f}"), ("Total Profit", f"${profit:,.0f}"), ("Orders", f"{orders:,.0f}"), ("Units Sold", f"{quantity:,.0f}"), ("Profit Margin", f"{profit_margin:.1f}%")]
-cols = st.columns(len(kpis))
-for col, (label, value) in zip(cols, kpis):
-    with col:
-        st.markdown(f'<div class="kpi"><div class="kpi-label">{label}</div><div class="kpi-value">{value}</div></div>', unsafe_allow_html=True)
+build_charts(filtered)
 
-st.caption(f"Showing {len(filtered):,} of {len(raw):,} cleaned records")
-render_all_charts(filtered)
-
-with st.expander("About this dashboard & data quality"):
-    st.write("Dataset: Tableau Sample Superstore (fictional training transactions). The dashboard drops duplicate rows, parses date fields, converts numeric measures and removes rows missing core analysis fields. The original downloaded CSV is preserved.")
-    st.write(f"Rows after cleaning: {len(raw):,} | Columns available: {len(raw.columns)} | Date range: {raw['Order Date'].min().date()} to {raw['Order Date'].max().date()}")
+with st.expander("View filtered data"):
+    st.dataframe(filtered, use_container_width=True)
+    st.download_button("Download filtered CSV", filtered.to_csv(index=False).encode("utf-8"), "filtered_retail_sales.csv", "text/csv")
